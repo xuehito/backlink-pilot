@@ -70,6 +70,21 @@ export class BbPage {
       bb('tab', 'list');
     } catch (e) {
       const msg = e.message || '';
+      if (msg.includes('No page target') || msg.includes('page target')) {
+        // Daemon is up but has no page target yet (fresh start) —
+        // open a blank page to bootstrap, then re-check
+        try {
+          bb('open', 'about:blank', '--tab');
+          bb('tab', 'list');
+        } catch (e2) {
+          throw new Error(
+            `bb-browser Chrome is not running.\n` +
+            `  Start it with: bb-browser open about:blank\n` +
+            `  Then retry your command.`
+          );
+        }
+        return;
+      }
       if (msg.includes('超时') || msg.includes('timeout') || msg.includes('Timeout')) {
         throw new Error(
           `bb-browser Chrome is not responding (commands timeout).\n` +
@@ -290,6 +305,20 @@ export class BbPage {
           return el.type !== 'hidden' && r.width > 0 && r.height > 0;
         })
         .map(el => ({ name: el.name||'', id: el.id||'', type: el.type||'', placeholder: el.placeholder||'' }))
+    )`);
+    try {
+      return JSON.parse(raw.replace(/^.*?(\[)/s, '$1'));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Get all hrefs on the page (for verifying whether a link to the product exists)
+   */
+  async evalLinks() {
+    const raw = this._cmd('eval', `JSON.stringify(
+      Array.from(document.querySelectorAll('a[href]')).map(a => a.href)
     )`);
     try {
       return JSON.parse(raw.replace(/^.*?(\[)/s, '$1'));

@@ -9,6 +9,7 @@ import { generateAwesomeIssue } from './awesome/templates.js';
 import { pingIndexNow } from './indexnow.js';
 import { showStatus } from './tracker.js';
 import { forceUpdate } from './bb-update.js';
+import { verify } from './verify.js';
 
 const program = new Command();
 
@@ -72,6 +73,14 @@ program
   .description('Update bb-browser community site adapters')
   .action(() => {
     forceUpdate();
+  });
+
+program
+  .command('verify')
+  .description('Batch-verify whether recently submitted sites indexed the product')
+  .option('--days <n>', 'Only check submissions from the last N days', '5')
+  .action(async (opts) => {
+    await verify(opts);
   });
 
 program.parse();
