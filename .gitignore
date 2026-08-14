@@ -11,6 +11,7 @@ screenshots/
 logs/
 tmp_*
 test_*
+resources/backlink-resources.json
 resources/sites.json
 bak/
 .claude-local.md

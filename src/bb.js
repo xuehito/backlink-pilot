@@ -51,6 +51,9 @@ export function isBbAvailable() {
 
 /**
  * Playwright-like page wrapper around bb-browser CLI
+ *
+ * bb-browser >= 0.13 requires every page command to carry `--tab <id>`.
+ * We auto-inject the tab id on all commands that need it.
  */
 export class BbPage {
   constructor(config = {}) {
@@ -84,10 +87,19 @@ export class BbPage {
     }
   }
 
+  /**
+   * Run a page-scoped command with --tab auto-injected.
+   * Commands that manage tabs themselves (tab list/close) must NOT use this.
+   */
+  _cmd(...args) {
+    if (!this._tabId) throw new Error('No tab open — call goto() first');
+    return bb(...args, '--tab', this._tabId);
+  }
+
   async goto(url, _opts = {}) {
     const result = bb('open', url, '--tab');
-    // Extract tabId from output like "Tab ID: XXXX"
-    const tabMatch = result.match(/Tab ID:\s*(\S+)/);
+    // New format: "tab: e586" / legacy: "Tab ID: XXXX"
+    const tabMatch = result.match(/tab(?:\s*id)?:\s*(\S+)/i);
     if (tabMatch) {
       this._tabId = tabMatch[1];
       this._openedTabs.push(this._tabId);
@@ -98,28 +110,28 @@ export class BbPage {
 
   /**
    * Close all tabs opened during this session
+   * bb-browser >= 0.13: tab management is `tab [list|new]`, closing is `close --tab <id>`
    */
   async cleanup() {
     for (const tabId of this._openedTabs) {
-      try { bb('tab', 'close', tabId); } catch {}
+      try { bb('close', '--tab', tabId); } catch {}
     }
     this._openedTabs = [];
+    this._tabId = null;
   }
 
   async fill(selectorOrRef, value) {
     if (selectorOrRef.startsWith('@')) {
-      bb('fill', selectorOrRef, value);
+      this._cmd('fill', selectorOrRef, value);
     } else {
-      // CSS selector — find element via eval, then use ref from snapshot
-      const ref = await this._resolveRef(selectorOrRef);
-      if (ref) bb('fill', ref, value);
-      else throw new Error(`Element not found: ${selectorOrRef}`);
+      // CSS selector — use eval-based fill (works with React/Vue, no snapshot ref needed)
+      await this.evalFill(selectorOrRef, value);
     }
   }
 
   async click(selectorOrRef) {
     if (selectorOrRef.startsWith('@')) {
-      bb('click', selectorOrRef);
+      this._cmd('click', selectorOrRef);
     } else {
       // CSS selector — use evalClick with full user-event simulation
       // This dispatches mousedown/mouseup/click to work with React/Vue components
@@ -133,27 +145,28 @@ export class BbPage {
   }
 
   async textContent(selector) {
-    return bb('eval', `document.querySelector('${escapeJs(selector)}')?.textContent || ''`);
+    return this._cmd('eval', `document.querySelector('${escapeJs(selector)}')?.textContent || ''`);
   }
 
   async content() {
-    return bb('eval', 'document.documentElement.outerHTML');
+    return this._cmd('eval', 'document.documentElement.outerHTML');
   }
 
   url() {
-    return bb('eval', 'window.location.href');
+    return this._cmd('eval', 'window.location.href');
   }
 
   async screenshot(path) {
-    if (path) bb('screenshot', path);
-    else bb('screenshot');
+    if (path) this._cmd('screenshot', path);
+    else this._cmd('screenshot');
   }
 
   /**
    * Get interactive snapshot — returns parsed accessibility tree text
+   * Note: bb-browser >= 0.13 renamed `snapshot` to `snap`
    */
   async snapshot() {
-    return bb('snapshot', '-i');
+    return this._cmd('snap', '-i');
   }
 
   /**
@@ -164,7 +177,7 @@ export class BbPage {
     if (selector.includes(':has-text(')) {
       return this._queryHasText(selector);
     }
-    const exists = bb('eval',
+    const exists = this._cmd('eval',
       `!!document.querySelector('${escapeJs(selector)}')`);
     if (exists === 'true') return new BbElementHandle(this, selector);
     return null;
@@ -179,36 +192,45 @@ export class BbPage {
 
   // --- Internal helpers ---
 
-  async _resolveRef(selector) {
-    // Take snapshot and find matching element ref
-    const snap = await this.snapshot();
-    // Try direct eval to check existence first
-    const exists = bb('eval',
-      `!!document.querySelector('${escapeJs(selector)}')`);
-    if (exists !== 'true') return null;
-
-    // Use eval to click/fill by selector directly
-    // bb-browser supports CSS selectors via eval workaround
-    return null; // fall through to eval-based approach
-  }
-
   async _queryHasText(selector) {
     // Parse "button:has-text("Submit")" → tag=button, text=Submit
-    const match = selector.match(/^(\w+):has-text\(["'](.+?)["']\)$/);
+    const match = selector.match(/^([\w-]+):has-text\(["'](.+?)["']\)$/);
     if (!match) return null;
     const [, tag, text] = match;
-    const exists = bb('eval',
+    const exists = this._cmd('eval',
       `!!Array.from(document.querySelectorAll('${tag}')).find(el => el.textContent.includes('${escapeJs(text)}'))`);
     if (exists === 'true') return new BbElementHandle(this, selector, { tag, text });
     return null;
   }
 
   /**
+   * Build a JS expression that resolves a selector to an element (or null).
+   * Handles Playwright-style `:has-text("...")` which native querySelector rejects.
+   * Supports comma-separated fallbacks: `button[type="submit"], button:has-text("Submit")`
+   */
+  _resolveQuery(selector) {
+    if (!selector.includes(':has-text(')) {
+      return `document.querySelector('${escapeJs(selector)}')`;
+    }
+    const parts = selector.split(',').map(p => p.trim()).filter(Boolean);
+    const exprs = parts.map(part => {
+      const m = part.match(/^([\w-]+)((?:\[[^\]]*\])*):has-text\(["'](.+?)["']\)$/);
+      if (m) {
+        const [, tag, attrs, text] = m;
+        return `Array.from(document.querySelectorAll('${tag}${attrs}')).find(el => el.textContent.includes('${escapeJs(text)}'))`;
+      }
+      return `document.querySelector('${escapeJs(part)}')`;
+    });
+    return `[${exprs.join(',')}].find(el => el)`;
+  }
+
+  /**
    * Execute JS directly in page and fill/click by CSS selector
    */
   async evalFill(selector, value) {
-    bb('eval', `(() => {
-      const el = document.querySelector('${escapeJs(selector)}');
+    const expr = this._resolveQuery(selector);
+    this._cmd('eval', `(() => {
+      const el = ${expr};
       if (!el) return;
       el.focus();
       el.value = '${escapeJs(value)}';
@@ -218,7 +240,8 @@ export class BbPage {
   }
 
   async evalClick(selector) {
-    bb('eval', `document.querySelector('${escapeJs(selector)}')?.click()`);
+    const expr = this._resolveQuery(selector);
+    this._cmd('eval', `(() => { const el = ${expr}; if (el) el.click(); })()`);
   }
 
   /**
@@ -226,8 +249,9 @@ export class BbPage {
    * Required for React/Vue components that don't respond to .click()
    */
   async evalClickReal(selector) {
-    bb('eval', `(() => {
-      const el = document.querySelector('${escapeJs(selector)}');
+    const expr = this._resolveQuery(selector);
+    this._cmd('eval', `(() => {
+      const el = ${expr};
       if (!el) return;
       el.dispatchEvent(new MouseEvent('mousedown', {bubbles:true,cancelable:true}));
       el.dispatchEvent(new MouseEvent('mouseup', {bubbles:true,cancelable:true}));
@@ -241,7 +265,37 @@ export class BbPage {
   }
 
   async evalClickByText(tag, text) {
-    bb('eval', `Array.from(document.querySelectorAll('${tag}')).find(el => el.textContent.includes('${escapeJs(text)}'))?.click()`);
+    this._cmd('eval', `Array.from(document.querySelectorAll('${tag}')).find(el => el.textContent.includes('${escapeJs(text)}'))?.click()`);
+  }
+
+  /**
+   * Scroll page to bottom so below-fold content is visible to snap
+   */
+  async evalScrollToBottom() {
+    this._cmd('eval', `(() => {
+      if (!document.body) return;
+      window.scrollTo(0, document.body.scrollHeight);
+    })()`);
+  }
+
+  /**
+   * Scan visible form fields via direct DOM query (bypasses snap accessibility tree).
+   * Returns array of { name, id, type, placeholder } for non-hidden inputs.
+   */
+  async evalFields() {
+    const raw = this._cmd('eval', `JSON.stringify(
+      Array.from(document.querySelectorAll('input,textarea,select'))
+        .filter(el => {
+          const r = el.getBoundingClientRect();
+          return el.type !== 'hidden' && r.width > 0 && r.height > 0;
+        })
+        .map(el => ({ name: el.name||'', id: el.id||'', type: el.type||'', placeholder: el.placeholder||'' }))
+    )`);
+    try {
+      return JSON.parse(raw.replace(/^.*?(\[)/s, '$1'));
+    } catch {
+      return [];
+    }
   }
 }
 
@@ -258,19 +312,19 @@ export class BbElementHandle {
 
   async isVisible() {
     if (this._tag && this._text) {
-      const result = this._page._config;
-      return bb('eval',
+      const result = this._page._cmd('eval',
         `(() => {
           const el = Array.from(document.querySelectorAll('${this._tag}')).find(e => e.textContent.includes('${escapeJs(this._text)}'));
           if (!el) return false;
           const r = el.getBoundingClientRect();
           return r.width > 0 && r.height > 0;
         })()`
-      ) === 'true';
+      );
+      return result === 'true';
     }
-    return bb('eval',
+    return this._page._cmd('eval',
       `(() => {
-        const el = document.querySelector('${escapeJs(this._selector)}');
+        const el = ${this._page._resolveQuery(this._selector)};
         if (!el) return false;
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
@@ -280,16 +334,16 @@ export class BbElementHandle {
 
   async textContent() {
     if (this._tag && this._text) {
-      return bb('eval',
+      return this._page._cmd('eval',
         `Array.from(document.querySelectorAll('${this._tag}')).find(e => e.textContent.includes('${escapeJs(this._text)}'))?.textContent || ''`);
     }
-    return bb('eval',
-      `document.querySelector('${escapeJs(this._selector)}')?.textContent || ''`);
+    return this._page._cmd('eval',
+      `${this._page._resolveQuery(this._selector)}?.textContent || ''`);
   }
 
   async getAttribute(attr) {
-    return bb('eval',
-      `document.querySelector('${escapeJs(this._selector)}')?.getAttribute('${escapeJs(attr)}') || null`);
+    return this._page._cmd('eval',
+      `${this._page._resolveQuery(this._selector)}?.getAttribute('${escapeJs(attr)}') || null`);
   }
 
   async click() {
@@ -306,7 +360,7 @@ export class BbElementHandle {
 
   async evaluate(fn) {
     // Simple evaluate — runs fn as string with el as argument
-    return bb('eval',
+    return this._page._cmd('eval',
       `(${fn.toString()})(document.querySelector('${escapeJs(this._selector)}'))`);
   }
 }
@@ -325,7 +379,7 @@ export class BbLocator {
   }
 
   async all() {
-    const countStr = bb('eval',
+    const countStr = this._page._cmd('eval',
       `document.querySelectorAll('${escapeJs(this._selector)}').length`);
     const count = parseInt(countStr, 10) || 0;
     return Array.from({ length: count }, (_, i) =>
@@ -335,9 +389,9 @@ export class BbLocator {
   }
 
   async isVisible() {
-    return bb('eval',
+    return this._page._cmd('eval',
       `(() => {
-        const el = document.querySelector('${escapeJs(this._selector)}');
+        const el = ${this._page._resolveQuery(this._selector)};
         if (!el) return false;
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;

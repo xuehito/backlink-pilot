@@ -1,8 +1,29 @@
 // submit.js — Dispatch submissions to site-specific or generic adapters
 
-import { readdirSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
+import { parse } from 'yaml';
 import { utmUrl } from './config.js';
 import { recordSubmission } from './tracker.js';
+
+/**
+ * Resolve the full submit-page URL for a site name (e.g. "uneed" → its
+ * submit_url from targets.yaml). Returns null if not found.
+ */
+export function resolveSiteUrl(site) {
+  if (site.startsWith('http')) return site;
+  try {
+    const data = parse(readFileSync('targets.yaml', 'utf-8'));
+    for (const [cat, list] of Object.entries(data)) {
+      if (!Array.isArray(list)) continue;
+      for (const s of list) {
+        if (s.name && s.name.toLowerCase() === site.toLowerCase()) {
+          return s.submit_url;
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
 
 // Dynamic import of site adapters
 async function loadAdapter(site) {
@@ -80,14 +101,23 @@ export async function submit(site, opts) {
 
   try {
     const result = await adapter.submit(product, config);
+    const siteUrl = resolveSiteUrl(site) || adapter._targetUrl || adapter.url || site;
     recordSubmission(site, 'submitted', {
       url: result?.url,
+      site_url: siteUrl,
       confirmation: result?.confirmation,
     });
     console.log(`✅ Submitted to ${site}!`);
-    if (result?.confirmation) console.log(`  Confirmation: ${result.confirmation}`);
+    console.log(`  🔗 提交页: ${siteUrl}`);
+    if (result?.url && result.url !== siteUrl) {
+      console.log(`  🔗 提交后跳转: ${result.url}`);
+    }
+    if (result?.confirmation) console.log(`  📋 Confirmation: ${result.confirmation}`);
+    console.log('  👉 打开上面的提交页即可验证（表单是否已填/是否进审核队列）');
   } catch (e) {
-    recordSubmission(site, 'failed', { error: e.message });
+    const siteUrl = resolveSiteUrl(site) || adapter._targetUrl || adapter.url || site;
+    recordSubmission(site, 'failed', { error: e.message, site_url: siteUrl });
     console.error(`❌ Failed: ${e.message}`);
+    console.error(`  🔗 提交页: ${siteUrl}`);
   }
 }

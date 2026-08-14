@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'fs';
+import { readFileSync, existsSync } from 'fs';
 
 describe('submit.js pre-flight check', () => {
   it('submit.js contains HTTP pre-flight check before launching browser', () => {
@@ -21,13 +21,13 @@ describe('generic adapter page validation', () => {
   });
 });
 
-describe('deprecated adapters are marked', () => {
+describe('deprecated adapters are moved out of src/sites', () => {
   const adapters = ['600tools', 'dangai', 'toolverto', 'submitaitools'];
 
   for (const name of adapters) {
-    it(`${name}.js is marked as DEPRECATED`, () => {
-      const src = readFileSync(`src/sites/${name}.js`, 'utf-8');
-      assert.ok(src.includes('DEPRECATED'), `${name} should be marked DEPRECATED`);
+    it(`${name}.js is no longer in src/sites (moved to bak/)`, () => {
+      assert.ok(!existsSync(`src/sites/${name}.js`),
+        `${name} should have been moved to bak/deprecated-adapters/`);
     });
   }
 });
