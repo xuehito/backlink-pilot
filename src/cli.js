@@ -34,6 +34,7 @@ program
   .command('submit <site>')
   .description('Submit to a directory site (name or URL for generic)')
   .option('--dry-run', 'Show what would be submitted without actually doing it')
+  .option('--force', 'Re-submit even if this site was already submitted successfully')
   .option('--screenshot <path>', 'Save screenshot after submission')
   .option('--engine <engine>', 'Browser engine: bb or playwright')
   .action(async (site, opts) => {

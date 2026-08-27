@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'fs';
 import { parse } from 'yaml';
 import { utmUrl } from './config.js';
-import { recordSubmission } from './tracker.js';
+import { recordSubmission, hasSubmitted } from './tracker.js';
 
 /**
  * Resolve the full submit-page URL for a site name (e.g. "uneed" → its
@@ -71,6 +71,13 @@ export async function submit(site, opts) {
   console.log(`\n🚀 Submitting "${product.name}" to ${site}`);
   if (opts.dryRun) {
     console.log('  [DRY RUN] Would submit:', JSON.stringify(product, null, 2));
+    return;
+  }
+
+  // Dedupe — never submit the same product to the same site twice
+  if (!opts.force && hasSubmitted(site)) {
+    console.log(`⏭️  Already submitted to ${site} — skipping (use --force to override).`);
+    recordSubmission(site, 'skipped', { reason: 'already submitted' });
     return;
   }
 

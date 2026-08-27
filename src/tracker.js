@@ -27,6 +27,26 @@ export function recordSubmission(site, status, details = {}) {
   saveTracker(tracker);
 }
 
+/**
+ * Normalize a site identifier for dedupe comparison.
+ * Strips protocol and leading www. so "https://www.x.com/y" and "x.com/y" match.
+ */
+function normalizeSite(site) {
+  return String(site).replace(/^https?:\/\//, '').replace(/^www\./, '').toLowerCase();
+}
+
+/**
+ * Has this site already been successfully submitted?
+ * Rule: never submit the same product to the same site twice.
+ */
+export function hasSubmitted(site) {
+  const tracker = loadTracker();
+  const target = normalizeSite(site);
+  return tracker.submissions.some(s =>
+    s.status === 'submitted' && normalizeSite(s.site) === target
+  );
+}
+
 export async function showStatus(opts = {}) {
   const tracker = loadTracker();
 
